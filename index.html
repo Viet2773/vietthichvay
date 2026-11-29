@@ -1495,7 +1495,7 @@
           <div class="flex items-center gap-2 font-mono-code text-[10px] text-[#9A7E87]">
             <span>LOCAL WORKSPACE • PDF / DOCX / TXT</span>
             <button id="btnCheckAppUpdate" type="button" title="Xem có gì mới & Kiểm tra phiên bản mới" class="px-2.5 py-0.5 rounded-full border border-[#E2D7BF] bg-[#FFFFFF] hover:bg-[#653040] hover:text-[#FFFFFF] hover:border-[#653040] text-[#653040] font-bold transition">
-              v12.3 • Kiểm tra cập nhật
+              v12.5 • Kiểm tra cập nhật
             </button>
           </div>
         </div>
@@ -1585,7 +1585,7 @@
     <div class="bg-[#FFFFFF] rounded-2xl border border-[#E2D7BF] max-w-lg w-full shadow-2xl overflow-hidden animate-stage">
       <div class="px-5 py-4 border-b border-[#EFE8DA] bg-[#653040] text-[#FFFFFF] flex items-center justify-between gap-3">
         <div class="flex items-center gap-2.5">
-          <span class="px-2.5 py-0.5 rounded-full bg-[#DDB247] text-[#3E1D27] font-mono-code text-[11px] font-extrabold" id="whatsNewVersionBadge">v12.3</span>
+          <span class="px-2.5 py-0.5 rounded-full bg-[#DDB247] text-[#3E1D27] font-mono-code text-[11px] font-extrabold" id="whatsNewVersionBadge">v12.5</span>
           <h3 class="text-sm font-bold">Có gì mới trên viettulam</h3>
         </div>
         <button id="btnCloseWhatsNewModal" type="button" class="px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold transition">
@@ -3981,14 +3981,163 @@
           return bytes.buffer;
         },
 
-        scoreQuizLikelihood(sampleText) {
-          const text = String(sampleText || '');
-          const qExplicit = (text.match(/(?:^|\n)\s*(?:C\s*â\s*u(?:\s+hỏi)?|Cau|Question)\s*\d+(?:[\.,\/-]\d+)*\s*[:\.\-\)]/gi) || []).length;
+        // Bộ công cụ chấm điểm phân loại đa tín hiệu: Trắc nghiệm (QUIZ) vs Bài giảng / Lý thuyết (THEORY)
+        analyzeDocumentProfile(sampleText, fileName = '') {
+          const text = String(sampleText || '').normalize('NFC');
+          const lower = text.toLowerCase();
+          const foldVi = s => String(s || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/đ/g, 'd')
+            .replace(/Đ/g, 'D')
+            .toLowerCase();
+          const folded = foldVi(text);
+          const foldedName = foldVi(fileName);
+          const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+          let quizScore = 0;
+          let theoryScore = 0;
+          const quizReasons = [];
+          const theoryReasons = [];
+
+          // 1. Tín hiệu tiêu đề rõ ràng trong 15 dòng đầu
+          const headText = foldVi(lines.slice(0, 15).join(' '));
+          const quizTitleRe = /\b(cau\s*hoi\s*trac\s*nghiem|ngan\s*hang\s*cau\s*hoi|trac\s*nghiem|de\s*thi|de\s*kiem\s*tra|bo\s*cau\s*hoi|multiple\s*choice|test\s*bank|quiz)\b/i;
+          const theoryTitleRe = /\b(giao\s*trinh|bai\s*giang|tom\s*tat\s*ly\s*thuyet|de\s*cuong\s*on\s*tap|tai\s*lieu\s*hoc\s*tap|muc\s*luc|loi\s*noi\s*dau|chuong\s*trinh\s*mon\s*hoc)\b/i;
+
+          if (quizTitleRe.test(headText)) {
+            quizScore += 45;
+            quizReasons.push('Tiêu đề có từ khóa trắc nghiệm/đề thi');
+          }
+          if (theoryTitleRe.test(headText)) {
+            theoryScore += 35;
+            theoryReasons.push('Tiêu đề có từ khóa giáo trình/bài giảng');
+          }
+
+          // 2. Tín hiệu tên file
+          if (/\b(nhch|trac[\s_-]?nghiem|de[\s_-]?thi|quiz|cau[\s_-]?hoi|ngan[\s_-]?hang)\b/i.test(foldedName)) {
+            quizScore += 14;
+            quizReasons.push('Tên file dạng đề thi/NHCH');
+          }
+          if (/\b(giao[\s_-]?trinh|bai[\s_-]?giang|ly[\s_-]?thuyet|slide|tom[\s_-]?tat|de[\s_-]?cuong)\b/i.test(foldedName)) {
+            theoryScore += 14;
+            theoryReasons.push('Tên file dạng bài giảng/lý thuyết');
+          }
+
+          // 3. Đếm mã câu hỏi (hỗ trợ cả đầu dòng lẫn trong dòng, mã phân cấp như Câu 1.1.0,25.1:)
+          const qExplicit = (text.match(/(?:^|\n|\s)(?:C\s*â\s*u(?:\s+h\s*ỏ\s*i)?|Cau(?:\s+hoi)?|Question)\s*\d+(?:[\.,\/-]\d+)*\s*[:\.\-\)]/gi) || []).length;
           const qHier = (text.match(/(?:^|\n)\s*\d+(?:[\.,]\d+){2,}\s*[:\.\)]\s+\S/g) || []).length;
-          const optHits = (text.match(/(?:^|\s)(?:[\(\[])?[a-dA-D](?:[\)\]\.\:])(?=\s)/g) || []).length;
           const totalQ = qExplicit + qHier;
-          const isQuiz = (totalQ >= 2 && optHits >= 6) || (totalQ >= 4 && optHits >= 4);
-          return { isQuiz, totalQ, optHits };
+
+          if (totalQ >= 1) {
+            quizScore += Math.min(48, totalQ * 12);
+            quizReasons.push(`${totalQ} mã câu hỏi`);
+          }
+
+          // 4. Đếm phương án A/B/C/D (cả xuống dòng lẫn nằm ngang cùng dòng)
+          const optHits = (text.match(/(?:^|\n|\s)(?:[\(\[])?[a-dA-D](?:[\)\]\.\:])(?=\s|$)/g) || []).length;
+          const hasA = /(?:^|\n|\s)(?:[\(\[])?[aA](?:[\)\]\.\:])(?=\s|$)/.test(text);
+          const hasB = /(?:^|\n|\s)(?:[\(\[])?[bB](?:[\)\]\.\:])(?=\s|$)/.test(text);
+          const hasC = /(?:^|\n|\s)(?:[\(\[])?[cC](?:[\)\]\.\:])(?=\s|$)/.test(text);
+          const hasD = /(?:^|\n|\s)(?:[\(\[])?[dD](?:[\)\]\.\:])(?=\s|$)/.test(text);
+          const completeABCD = hasA && hasB && hasC && hasD;
+
+          if (optHits >= 4) {
+            quizScore += Math.min(36, optHits * 3);
+            if (completeABCD) quizScore += 15;
+            quizReasons.push(`${optHits} phương án A-D`);
+          }
+
+          // 5. Dấu hiệu đáp án / cụm lệnh chọn đáp án
+          const ansPromptHits = (folded.match(/\b(tim\s*dap\s*an|chon\s*dap\s*an|dap\s*an\s*dung|dap\s*an\s*sai|phuong\s*an\s*dung|cau\s*nao\s*sau\s*day)\b/g) || []).length;
+          if (ansPromptHits >= 1) {
+            quizScore += Math.min(24, ansPromptHits * 10);
+            quizReasons.push('Có câu lệnh chọn đáp án');
+          }
+
+          // 6. Tín hiệu bài giảng / lý thuyết (Chương, mục 1.1, định nghĩa, định lý, chứng minh, đoạn văn dài)
+          const chapterHits = lines.filter(l => /^(?:CHƯƠNG|Chương|PHẦN|Phần|CHAPTER|PART)\s+[0-9IVXLCDM]+/i.test(l)).length;
+          const subSecHits = lines.filter(l => /^\d+\.\d+(?:\.\d+)?\.?\s+\S/.test(l)).length;
+          const academicKwHits = (folded.match(/\b(dinh\s*nghia|dinh\s*ly|he\s*qua|chung\s*minh|khai\s*niem|tom\s*tat|vi\s*du\s*\d|nhan\s*xet|chu\s*y)\b/g) || []).length;
+          const longProseLines = lines.filter(l => l.length >= 110 && !/(?:^|\s)[a-dA-D][\.\)]\s/.test(l)).length;
+
+          if (chapterHits >= 1) {
+            theoryScore += Math.min(28, chapterHits * 10);
+            theoryReasons.push(`${chapterHits} tiêu đề Chương/Phần`);
+          }
+          if (subSecHits >= 2) {
+            theoryScore += Math.min(24, subSecHits * 5);
+            theoryReasons.push(`${subSecHits} mục đề 1.1/1.2`);
+          }
+          if (academicKwHits >= 2) {
+            theoryScore += Math.min(26, academicKwHits * 6);
+            theoryReasons.push('Có cấu trúc Định nghĩa/Định lý/Ví dụ');
+          }
+          if (longProseLines >= 5 && optHits < 4) {
+            theoryScore += 22;
+            theoryReasons.push('Nhiều đoạn văn xuôi lý thuyết');
+          }
+
+          // Luật ưu tiên dứt khoát: có >= 2 câu hỏi kèm đủ bộ phương án A-D thì chắc chắn là Trắc nghiệm
+          let kind = quizScore >= theoryScore ? 'QUIZ' : 'THEORY';
+          if (totalQ >= 2 && optHits >= 6 && completeABCD) {
+            kind = 'QUIZ';
+          } else if (totalQ === 0 && optHits < 4) {
+            kind = 'THEORY';
+          }
+
+          const totalPts = Math.max(1, quizScore + theoryScore);
+          const confidence = Math.min(99, Math.max(55, Math.round(((kind === 'QUIZ' ? quizScore : theoryScore) / totalPts) * 100)));
+          const reasons = kind === 'QUIZ' ? quizReasons : theoryReasons;
+
+          return {
+            kind,
+            isQuiz: kind === 'QUIZ',
+            quizScore,
+            theoryScore,
+            confidence,
+            totalQ,
+            optHits,
+            reasons
+          };
+        },
+
+        scoreQuizLikelihood(sampleText, fileName = '') {
+          return this.analyzeDocumentProfile(sampleText, fileName);
+        },
+
+        async extractSampleTextFromPdfForClassification(pdf, maxPages = 5) {
+          const checkPages = Math.min(maxPages, pdf.numPages);
+          const pageTexts = [];
+          for (let p = 1; p <= checkPages; p++) {
+            const page = await pdf.getPage(p);
+            const tc = await page.getTextContent();
+            let lines = [];
+            let curLine = '';
+            let lastY = null;
+            let lastEndX = null;
+            for (const item of tc.items) {
+              const s = AppUtils.decodeSymbolPuaText(item.str || '');
+              if (!s) continue;
+              const x = item.transform ? item.transform[4] : null;
+              const y = item.transform ? Math.round(item.transform[5]) : null;
+              const w = typeof item.width === 'number' ? item.width : 0;
+              if (lastY !== null && y !== null && Math.abs(y - lastY) > 4) {
+                if (curLine.trim()) lines.push(curLine.trim().normalize('NFC'));
+                curLine = s;
+              } else {
+                const hasRealGap = lastEndX !== null && x !== null && (x - lastEndX) > 1.8;
+                const needSpace = curLine && s && !curLine.endsWith(' ') && !s.startsWith(' ') && hasRealGap;
+                curLine += (needSpace ? ' ' : '') + s;
+              }
+              if (y !== null) lastY = y;
+              if (x !== null) lastEndX = x + w;
+            }
+            if (curLine.trim()) lines.push(curLine.trim().normalize('NFC'));
+            pageTexts.push(lines.join('\n'));
+            if (typeof page.cleanup === 'function') { try { page.cleanup(); } catch (e) {} }
+          }
+          return pageTexts.join('\n');
         },
 
         async classifyFile(file) {
@@ -3997,16 +4146,10 @@
             if (ext === 'pdf') {
               const ab = await file.arrayBuffer();
               const pdf = await window.pdfjsLib.getDocument({ data: ab.slice(0) }).promise;
-              const checkPages = Math.min(3, pdf.numPages);
-              let sample = '';
-              for (let p = 1; p <= checkPages; p++) {
-                const page = await pdf.getPage(p);
-                const tc = await page.getTextContent();
-                sample += '\n' + tc.items.map(it => it.str || '').join(' ');
-                if (typeof page.cleanup === 'function') { try { page.cleanup(); } catch (e) {} }
-              }
+              const sample = await this.extractSampleTextFromPdfForClassification(pdf, 5);
               if (typeof pdf.destroy === 'function') { try { await pdf.destroy(); } catch (e) {} }
-              return this.scoreQuizLikelihood(sample).isQuiz ? 'QUIZ' : 'THEORY';
+              const profile = this.analyzeDocumentProfile(sample, file.name);
+              return profile.kind;
             } else if (ext === 'docx') {
               const ab = await file.arrayBuffer();
               const zip = await window.JSZip.loadAsync(ab);
@@ -4015,13 +4158,13 @@
               const xmlText = await docXml.async('text');
               const parser = new DOMParser();
               const xmlDoc = parser.parseFromString(xmlText, 'application/xml');
-              const ps = Array.from(xmlDoc.getElementsByTagName('w:p')).slice(0, 120);
+              const ps = Array.from(xmlDoc.getElementsByTagName('w:p')).slice(0, 140);
               const sample = ps.map(p => p.textContent || '').join('\n');
-              return this.scoreQuizLikelihood(sample).isQuiz ? 'QUIZ' : 'THEORY';
+              return this.analyzeDocumentProfile(sample, file.name).kind;
             } else {
               const txt = await file.text();
-              const sample = txt.split(/\r?\n/).slice(0, 120).join('\n');
-              return this.scoreQuizLikelihood(sample).isQuiz ? 'QUIZ' : 'THEORY';
+              const sample = txt.split(/\r?\n/).slice(0, 140).join('\n');
+              return this.analyzeDocumentProfile(sample, file.name).kind;
             }
           } catch (e) {
             return 'QUIZ';
@@ -7712,11 +7855,28 @@
             return okDoc && okCh;
           });
 
-          window.sortQuestionsByFileSequence(pool);
-          const selectedPool = pool.slice(0, countLimit);
+          // Xáo trộn toàn bộ câu hỏi trong file/chương trước khi bốc đề (Fisher-Yates)
+          const shuffledPool = [...pool];
+          for (let i = shuffledPool.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
+          }
+          const selectedPool = shuffledPool.slice(0, countLimit);
 
           this.state.examQuestions = [...selectedPool];
-          this.state.examOriginalOrderIds = selectedPool.map(q => q.id);
+          this.state.examOriginalOrderIds = [...selectedPool]
+            .sort((a, b) => {
+              const ta = window.extractQuestionOrderTuple(a, 0);
+              const tb = window.extractQuestionOrderTuple(b, 0);
+              const len = Math.max(ta.length, tb.length);
+              for (let k = 0; k < len; k++) {
+                const va = ta[k] ?? 0;
+                const vb = tb[k] ?? 0;
+                if (va !== vb) return va - vb;
+              }
+              return 0;
+            })
+            .map(q => q.id);
           this.state.examOriginalSnapshot = {};
           for (const q of selectedPool) {
             if (!q._originalOptions) {
@@ -7734,7 +7894,7 @@
           this.state.examAnswers = {};
           this.state.examSubmitted = false;
           this.state.examStarted = false;
-          this.state.examIsShuffled = false;
+          this.state.examIsShuffled = selectedPool.length > 1;
           this.state.examCurrentIndex = 0;
           const durMins = parseInt(document.getElementById('examDurationSelect')?.value || '60', 10);
           this.state.examDurationMinutes = Number.isNaN(durMins) ? 60 : durMins;
@@ -7791,24 +7951,60 @@
             AppUtils.showToast('Bài thi đã nộp. Nhấn "Đề mới" để tạo bài thi khác.', 'warning');
             return;
           }
-          const arr = this.state.examQuestions;
-          if (arr.length === 0) return;
+          const docFilter = this.state.examDoc;
+          const chFilter = this.state.examChapter;
+          const countLimit = parseInt(document.getElementById('examCountSelect')?.value || '40', 10) || 40;
 
-          if (arr.length > 1) {
-            for (let i = arr.length - 1; i > 0; i--) {
-              const j = Math.floor(Math.random() * (i + 1));
-              [arr[i], arr[j]] = [arr[j], arr[i]];
-            }
+          const fullPool = this.state.allQuestions.filter(q => {
+            const okDoc = docFilter === 'ALL' || q.docName === docFilter;
+            const okCh = chFilter === 'ALL' || q.chapter === chFilter;
+            return okDoc && okCh;
+          });
+          if (fullPool.length === 0) return;
+
+          // Xáo trộn toàn bộ câu hỏi trong file rồi bốc ngẫu nhiên đúng số lượng đề
+          const shuffledPool = [...fullPool];
+          for (let i = shuffledPool.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [shuffledPool[i], shuffledPool[j]] = [shuffledPool[j], shuffledPool[i]];
           }
-          for (const q of arr) {
+          const picked = shuffledPool.slice(0, countLimit);
+
+          this.state.examOriginalSnapshot = {};
+          for (const q of picked) {
+            if (!q._originalOptions) {
+              q._originalOptions = JSON.parse(JSON.stringify(q.options || []));
+            }
+            if (q.croppedQuestionImage && !q._originalCroppedImage) {
+              q._originalCroppedImage = q.croppedQuestionImage;
+            }
+            this.state.examOriginalSnapshot[q.id] = {
+              croppedQuestionImage: q._originalCroppedImage || q.croppedQuestionImage || null,
+              options: JSON.parse(JSON.stringify(q._originalOptions || q.options || []))
+            };
             await this.shuffleSingleQuestionOptions(q);
           }
+
+          this.state.examQuestions = picked;
+          this.state.examOriginalOrderIds = [...picked]
+            .sort((a, b) => {
+              const ta = window.extractQuestionOrderTuple(a, 0);
+              const tb = window.extractQuestionOrderTuple(b, 0);
+              const len = Math.max(ta.length, tb.length);
+              for (let k = 0; k < len; k++) {
+                const va = ta[k] ?? 0;
+                const vb = tb[k] ?? 0;
+                if (va !== vb) return va - vb;
+              }
+              return 0;
+            })
+            .map(q => q.id);
 
           this.state.examAnswers = {};
           this.state.examCurrentIndex = 0;
           this.state.examIsShuffled = true;
           this.renderExamView();
-          AppUtils.showToast('Đã đảo toàn bộ câu hỏi và đáp án của đề thi!', 'success');
+          AppUtils.showToast(`Đã xáo trộn toàn bộ ${fullPool.length} câu trong file, bốc ngẫu nhiên ${picked.length} câu & đảo đáp án!`, 'success');
         },
 
         restoreExamAll() {
@@ -10080,13 +10276,13 @@
        * 11B. HỆ THỐNG THÔNG BÁO PHIÊN BẢN MỚI (GITHUB PAGES + WHAT'S NEW)
        * ==================================================================== */
       const AppVersionManager = {
-        CURRENT_VERSION: '12.3',
+        CURRENT_VERSION: '12.5',
         RELEASE_DATE: '25/11/2026',
         VERSION_JSON_URL: './version.json',
         STORAGE_KEY: 'viettulam_seen_version_v1',
         DISMISSED_REMOTE_KEY: 'viettulam_dismissed_remote_version_v1',
         RELEASE_NOTES: [
-          'Sửa lỗi tìm kiếm tiếng Việt trong Tài Liệu PDF (khớp chuẩn cả khi PDF tách chữ có dấu như CH Ư Ơ NG, hỗ trợ tìm cả có dấu & không dấu).',
+          'Nâng cấp phòng Thi Thử: tự động xáo trộn toàn bộ câu hỏi trong file trước khi bốc đề ngẫu nhiên (không còn bị cố định lấy các câu đầu file) và bốc lại toàn file khi bấm Đảo câu & đáp án.',
           'Bổ sung kho Tài Liệu Lý Thuyết nhẹ RAM: tự phân loại file, Mục lục tự động, Tìm kiếm toàn văn & Ghim trang.',
           'Nâng cấp Studio Cắt Tay PDF Pro (cắt riêng 2 trang, 4 tay nắm góc, phóng to 250%, Hoàn tác & Đặt lại tự động).',
           'Tích hợp Video Hướng Dẫn Tổng Quan 1 phút (60 giây HD) trong mục Hướng Dẫn.'
